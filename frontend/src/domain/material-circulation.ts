@@ -1,6 +1,6 @@
 export const formats = ['正文', '强调', '重点', '删除线'] as const
 export const scopes = ['对方可阅', '仅供经办'] as const
-const storageKey = 'contract-review-desk:circulation:v1'
+export const storageKey = 'contract-review-desk:circulation:v1'
 const maxIntakeSize = 256 * 1024
 
 export type Format = (typeof formats)[number]
@@ -23,7 +23,13 @@ export type Copy = {
 }
 export type Receipt = { reference: string; copyDigest: string; acknowledgedAt: string }
 export type Delivery = { copy: Copy; acknowledgedAt: string | null; archivedAt: string | null; receipt?: Receipt }
-export type ReturnedEdit = { reference: string; copyDigest: string; sectionId: string; replacement: string }
+export type ReturnedEdit = {
+  reference: string
+  copyDigest: string
+  sectionId: string
+  replacement: string
+  applicant?: string
+}
 export type ReplyRecord = { edit: ReturnedEdit; nextReference: string | null }
 export type Dispatch = {
   id: string
@@ -31,7 +37,19 @@ export type Dispatch = {
   references: string[]
   createdAt: string
 }
-export type Docket = { reviews: Review[]; deliveries: Delivery[]; replies: ReplyRecord[]; dispatches: Dispatch[] }
+export type Docket = {
+  reviews: Review[]
+  deliveries: Delivery[]
+  replies: ReplyRecord[]
+  dispatches: Dispatch[]
+  reviewRequests?: import('./archive-review').ReviewRequest[]
+  reviewCases?: import('./archive-review').ReviewCase[]
+  reviewCopies?: import('./archive-review').ReviewCopy[]
+}
+
+export function emptyDocket(): Docket {
+  return { reviews: [], deliveries: [], replies: [], dispatches: [], reviewRequests: [], reviewCases: [], reviewCopies: [] }
+}
 
 export const samplePacket: Packet = {
   documentId: 'HT-041', revision: 'R1', counterparty: '北岭设备合作方',
@@ -53,7 +71,7 @@ function record(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function editionId(value: unknown, label: string): string {
+export function editionId(value: unknown, label: string): string {
   const id = text(value, label, 48)
   if (!/^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*$/.test(id)) throw new Error(`${label}只能使用字母、数字、点、连字符和下划线`)
   return id
@@ -107,9 +125,16 @@ export function counterpartySections(packet: Packet): Section[] {
 
 export function loadDocket(storage: Storage): Docket {
   const saved = storage.getItem(storageKey)
-  if (!saved) return { reviews: [], deliveries: [], replies: [], dispatches: [] }
+  if (!saved) return emptyDocket()
   const docket = JSON.parse(saved) as Docket
-  return { ...docket, replies: docket.replies ?? [], dispatches: docket.dispatches ?? [] }
+  return {
+    ...docket,
+    replies: docket.replies ?? [],
+    dispatches: docket.dispatches ?? [],
+    reviewRequests: docket.reviewRequests ?? [],
+    reviewCases: docket.reviewCases ?? [],
+    reviewCopies: docket.reviewCopies ?? [],
+  }
 }
 
 export function updateDocket(storage: Storage, change: (current: Docket) => void): Docket {
@@ -165,6 +190,10 @@ function findDelivery(docket: Docket, reference: string): Delivery {
   return delivery
 }
 
+export function findDeliveryByReference(docket: Docket, reference: string): Delivery {
+  return findDelivery(docket, reference)
+}
+
 function timestamp(value: unknown): string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) {
     throw new Error('签发或收件时间无效')
@@ -173,6 +202,8 @@ function timestamp(value: unknown): string {
   if (!Number.isFinite(date.valueOf()) || date.toISOString() !== value) throw new Error('签发或收件时间无效')
   return value
 }
+
+export { timestamp as parseTimestamp }
 
 export function readCopy(input: string): Copy {
   const raw = parseDocument(input, '交付件')
@@ -197,7 +228,7 @@ export async function verifyReceipt(input: string, copy: Copy): Promise<Receipt>
   return { reference: copy.reference, copyDigest: digest, acknowledgedAt }
 }
 
-async function copyDigest(copy: Copy): Promise<string> {
+export async function copyDigest(copy: Copy): Promise<string> {
   const stable = readCopy(JSON.stringify(copy))
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(stable)))
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -220,20 +251,40 @@ function replyFields(copy: Copy, sectionId: unknown, replacement: unknown) {
   return { sectionId: id, replacement: text(replacement, '拟改正文', 2000) }
 }
 
-export async function makeReturnedEdit(copy: Copy, sectionId: string, replacement: string): Promise<ReturnedEdit> {
+function applicantName(value: unknown): string {
+  return text(value, '回传申请人', 120)
+}
+
+export async function makeReturnedEdit(
+  copy: Copy,
+  sectionId: string,
+  replacement: string,
+  applicant?: string,
+): Promise<ReturnedEdit> {
   const fields = replyFields(copy, sectionId, replacement)
-  return { reference: copy.reference, copyDigest: await copyDigest(copy), ...fields }
+  const edit: ReturnedEdit = { reference: copy.reference, copyDigest: await copyDigest(copy), ...fields }
+  if (applicant !== undefined) edit.applicant = applicantName(applicant)
+  return edit
 }
 
 export async function verifyReturnedEdit(input: string, copy: Copy): Promise<ReturnedEdit> {
   const raw = parseDocument(input, '修订回传')
   const digest = await copyDigest(copy)
   if (raw.reference !== copy.reference || raw.copyDigest !== digest) throw new Error('修订回传与选中的签发件不匹配')
-  return { reference: copy.reference, copyDigest: digest, ...replyFields(copy, raw.sectionId, raw.replacement) }
+  const edit: ReturnedEdit = {
+    reference: copy.reference,
+    copyDigest: digest,
+    ...replyFields(copy, raw.sectionId, raw.replacement),
+  }
+  if (raw.applicant !== undefined) edit.applicant = applicantName(raw.applicant)
+  return edit
 }
 
 export function saveReturnedEdit(docket: Docket, edit: ReturnedEdit) {
-  findDelivery(docket, edit.reference)
+  const delivery = findDelivery(docket, edit.reference)
+  if (delivery.archivedAt) {
+    throw new Error('该签发件已归档，请从“归档后复核”面板由原归档接办回传')
+  }
   const same = docket.replies.some(({ edit: known }) =>
     known.reference === edit.reference && known.sectionId === edit.sectionId && known.replacement === edit.replacement,
   )
@@ -293,7 +344,7 @@ export function readDispatchFile(input: string): DispatchFile {
   return { batch, recipient, copies }
 }
 
-export function downloadJson(value: Copy | Receipt | ReturnedEdit | DispatchFile, filename: string) {
+export function downloadJson(value: unknown, filename: string) {
   const body = JSON.stringify(value, null, 2)
   const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }))
   const anchor = document.createElement('a')

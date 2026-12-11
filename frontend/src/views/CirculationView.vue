@@ -94,19 +94,26 @@
     </section>
     <section v-if="delivery" class="desk-panel" aria-labelledby="reply-title">
       <h3 id="reply-title">办理修订回传</h3>
-      <label>选择修订回传文件 <input type="file" accept="application/json,.json" @change="readReplyFile" /></label>
-      <p v-if="!replies.length">此签发件没有登记回传。</p>
-      <ul v-else class="reply-list">
-        <li v-for="reply in replies" :key="JSON.stringify(reply.edit)">
-          <p>{{ reply.edit.sectionId }} · {{ reply.edit.replacement }}</p>
-          <button v-if="reply.nextReference" class="btn" type="button" @click="reviewKey = reply.nextReference || ''">打开后续材料</button>
-          <form v-else @submit.prevent="revise(reply.edit, $event)">
-            <label>后续版本 <input name="version" required maxlength="48" /></label>
-            <button class="btn" type="submit">创建后续材料</button>
-          </form>
-        </li>
-      </ul>
+      <p v-if="delivery.archivedAt" class="desk-feedback" role="status">
+        该签发件已归档，请使用下方“归档后转回复核”从原归档接办回传。
+      </p>
+      <template v-else>
+        <label>选择修订回传文件 <input type="file" accept="application/json,.json" @change="readReplyFile" /></label>
+        <p v-if="!replies.length">此签发件没有登记回传。</p>
+        <ul v-else class="reply-list">
+          <li v-for="reply in replies" :key="JSON.stringify(reply.edit)">
+            <p>{{ reply.edit.sectionId }} · {{ reply.edit.replacement }}</p>
+            <button v-if="reply.nextReference" class="btn" type="button" @click="reviewKey = reply.nextReference || ''">打开后续材料</button>
+            <form v-else @submit.prevent="revise(reply.edit, $event)">
+              <label>后续版本 <input name="version" required maxlength="48" /></label>
+              <button class="btn" type="submit">创建后续材料</button>
+            </form>
+          </li>
+        </ul>
+      </template>
     </section>
+
+    <ArchiveReviewPanel @open-review="openFollowUpReview" />
   </section>
 </template>
 
@@ -115,6 +122,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { listRows } from '@/data/local-store'
 import ContractSections from '@/components/ContractSections.vue'
+import ArchiveReviewPanel from '@/components/ArchiveReviewPanel.vue'
 import {
   acknowledge, archiveCopy, counterpartySections, createRevisedPacket, downloadCopy, downloadDispatch, issue, loadDocket,
   packetKey, readPacket, recordReceipt, register, registerDispatch, returnForChange, samplePacket, saveReturnedEdit, updateDocket,
@@ -265,6 +273,13 @@ function revise(edit: ReturnedEdit, event: Event) {
     reviewKey.value = next
     reason.value = ''
   }
+}
+
+function openFollowUpReview(reference: string) {
+  refresh()
+  reviewKey.value = reference
+  reason.value = ''
+  message.value = '已打开由归档复核办出的后续审阅材料。'
 }
 
 function createDispatch() {
